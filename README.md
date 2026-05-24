@@ -74,9 +74,6 @@ The app works without a `.env` file, but you can create one if you want to set a
 
 ```env
 OLLAMA_MODEL=qwen2.5:3b
-OLLAMA_HOST=http://localhost:11434
-MARIO_NAWFAL_RSS_URL=
-NOLIMITGAINS_RSS_URL=
 ```
 
 ### 7. Start The App
@@ -175,15 +172,6 @@ This lets your changes survive restarts without editing `server.js`.
 ### Source News Posts
 
 The app can create source/news posts first, then have personas react to them.
-
-Investing.com uses RSS feeds. Mario Nawfal and NoLimitGains need optional RSS bridge URLs because X/Twitter does not provide stable public RSS feeds.
-
-Set these in `.env` if you have feed URLs:
-
-```env
-MARIO_NAWFAL_RSS_URL=https://example.com/mario-feed.xml
-NOLIMITGAINS_RSS_URL=https://example.com/nolimitgains-feed.xml
-```
 
 ### Resetting Local Data
 
