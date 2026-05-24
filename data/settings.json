@@ -1,0 +1,8 @@
+{
+  "generateCount": 5,
+  "visibleBatchSize": 5,
+  "autoGenerateEnabled": true,
+  "autoIntervalMinutes": 5,
+  "autoSpacingSeconds": 60,
+  "relatedPersonaLimit": 4
+}

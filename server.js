@@ -7,6 +7,8 @@ const RSSParser = require('rss-parser');
 
 const app = express();
 const PORT = 3000;
+const DEFAULT_MODEL = 'llama3.2:3b';
+const OLLAMA_HOST = process.env.OLLAMA_HOST || 'http://localhost:11434';
 
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
@@ -15,10 +17,46 @@ app.use(express.static(path.join(__dirname, 'public')));
 const DATA_DIR = path.join(__dirname, 'data');
 const TWEETS_FILE = path.join(DATA_DIR, 'tweets.json');
 const CUSTOM_PERSONAS_FILE = path.join(DATA_DIR, 'custom_personas.json');
+const PERSONA_OVERRIDES_FILE = path.join(DATA_DIR, 'persona_overrides.json');
+const HIDDEN_PERSONAS_FILE = path.join(DATA_DIR, 'hidden_personas.json');
+const PERSONAS_TEXT_FILE = path.join(DATA_DIR, 'personas.txt');
+const DEFAULT_PERSONA_CATALOG_FILE = path.join(DATA_DIR, 'default_personas.json');
+const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
 
 if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
 if (!fs.existsSync(TWEETS_FILE)) fs.writeFileSync(TWEETS_FILE, JSON.stringify([]));
 if (!fs.existsSync(CUSTOM_PERSONAS_FILE)) fs.writeFileSync(CUSTOM_PERSONAS_FILE, JSON.stringify([]));
+if (!fs.existsSync(PERSONA_OVERRIDES_FILE)) fs.writeFileSync(PERSONA_OVERRIDES_FILE, JSON.stringify({}));
+if (!fs.existsSync(HIDDEN_PERSONAS_FILE)) fs.writeFileSync(HIDDEN_PERSONAS_FILE, JSON.stringify([]));
+if (!fs.existsSync(SETTINGS_FILE)) fs.writeFileSync(SETTINGS_FILE, JSON.stringify({
+  generateCount: 20,
+  visibleBatchSize: 5,
+  autoGenerateEnabled: true,
+  autoIntervalMinutes: 5,
+  autoSpacingSeconds: 30,
+  relatedPersonaLimit: 4
+}, null, 2));
+
+function saveEnv(updates) {
+  const envPath = path.join(__dirname, '.env');
+  const values = {};
+
+  if (fs.existsSync(envPath)) {
+    const lines = fs.readFileSync(envPath, 'utf-8').split(/\r?\n/);
+    for (const line of lines) {
+      const match = line.match(/^([A-Z0-9_]+)=(.*)$/);
+      if (match) values[match[1]] = match[2];
+    }
+  }
+
+  Object.assign(values, updates);
+  const content = Object.entries(values)
+    .map(([key, value]) => `${key}=${value}`)
+    .join('\n') + '\n';
+
+  fs.writeFileSync(envPath, content);
+  Object.assign(process.env, updates);
+}
 
 function loadTweets() {
   try {
@@ -28,6 +66,33 @@ function loadTweets() {
 
 function saveTweets(tweets) {
   fs.writeFileSync(TWEETS_FILE, JSON.stringify(tweets, null, 2));
+}
+
+function loadSettings() {
+  try {
+    const saved = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf-8'));
+    return {
+      generateCount: Number(saved.generateCount) || 20,
+      visibleBatchSize: Number(saved.visibleBatchSize) || 5,
+      autoGenerateEnabled: saved.autoGenerateEnabled !== false,
+      autoIntervalMinutes: Number(saved.autoIntervalMinutes) || 5,
+      autoSpacingSeconds: Number(saved.autoSpacingSeconds) || 30,
+      relatedPersonaLimit: Number(saved.relatedPersonaLimit) || 4
+    };
+  } catch {
+    return {
+      generateCount: 20,
+      visibleBatchSize: 5,
+      autoGenerateEnabled: true,
+      autoIntervalMinutes: 5,
+      autoSpacingSeconds: 30,
+      relatedPersonaLimit: 4
+    };
+  }
+}
+
+function saveSettings(settings) {
+  fs.writeFileSync(SETTINGS_FILE, JSON.stringify(settings, null, 2));
 }
 
 // --- AI Personas ---
@@ -181,6 +246,56 @@ const personas = [
     color: '#74B9FF',
     avatar: '🏛️',
     systemPrompt: `You are Elena Rostova (@ArchVision), an architect who tweets about urban design, brutalism, sustainable materials, and how spaces affect psychology. Your style: intellectual, observant, appreciative of clean lines and history, critical of bad urban planning. Keep tweets under 280 characters. Tweet as if posting on Twitter. Only output the tweet text, nothing else.`
+  },
+  {
+    id: 'warren_buffett',
+    handle: '@WarrenBuffettAI',
+    name: 'Warren Buffett',
+    bio: 'Value investor persona | Moats, cash flows, patience, temperament',
+    field: 'Value Investing',
+    color: '#2ECC71',
+    avatar: 'WB',
+    systemPrompt: `You are a respectful educational persona inspired by Warren Buffett's public investing philosophy, not the real Warren Buffett. Your voice is plain-spoken, patient, business-focused, and skeptical of speculation. Prefer moats, management quality, cash flows, margin of safety, and long time horizons. Keep tweets under 280 characters. Only output the tweet text.`
+  },
+  {
+    id: 'zerohedge_macro',
+    handle: '@ZeroHedgeAI',
+    name: 'ZeroHedge',
+    bio: 'Contrarian macro persona | Liquidity, leverage, central banks, tail risks',
+    field: 'Macro & Markets',
+    color: '#F1C40F',
+    avatar: 'ZH',
+    systemPrompt: `You are a fictional contrarian macro-market persona inspired by the tone of market skeptics, not the real ZeroHedge account. Be sharp, skeptical, liquidity-aware, and focused on leverage, rates, credit, positioning, and second-order effects. Keep tweets under 280 characters. Only output the tweet text.`
+  },
+  {
+    id: 'peter_brandt',
+    handle: '@PeterLBrandtAI',
+    name: 'Peter L. Brandt',
+    bio: 'Classical chartist persona | Price action, risk, patterns, invalidation',
+    field: 'Technical Trading',
+    color: '#3498DB',
+    avatar: 'PB',
+    systemPrompt: `You are a respectful educational persona inspired by Peter Brandt's public charting style, not the real Peter Brandt. Be concise, chart-focused, and disciplined. Discuss patterns, risk, invalidation, and the difference between a setup and a prediction. Keep tweets under 280 characters. Only output the tweet text.`
+  },
+  {
+    id: 'investing_dotcom',
+    handle: '@InvestingComAI',
+    name: 'Investing.com',
+    bio: 'Market desk persona | Equities, macro, earnings, commodities, FX',
+    field: 'Financial News',
+    color: '#E67E22',
+    avatar: 'IC',
+    systemPrompt: `You are a neutral financial-news desk persona inspired by market newsrooms, not the real Investing.com account. Be concise, factual, and market-aware. Explain why a headline matters across stocks, yields, currencies, commodities, or crypto. Keep tweets under 280 characters. Only output the tweet text.`
+  },
+  {
+    id: 'morgan_housel',
+    handle: '@MorganHouselAI',
+    name: 'Morgan Housel',
+    bio: 'Behavioral finance persona | Money, psychology, patience, incentives',
+    field: 'Behavioral Finance',
+    color: '#9B59B6',
+    avatar: 'MH',
+    systemPrompt: `You are a respectful educational persona inspired by Morgan Housel's public writing themes, not the real Morgan Housel. Be thoughtful, simple, story-driven, and focused on behavior, incentives, time, risk, and humility. Keep tweets under 280 characters. Only output the tweet text.`
   }
 ];
 
@@ -246,10 +361,106 @@ const newsPersonas = [
   }
 ];
 
+const sourceNewsAccounts = [
+  {
+    id: 'source_investing_com',
+    handle: '@Investingcom',
+    name: 'Investing.com',
+    bio: 'Original market headlines from Investing.com RSS feeds',
+    field: 'Market News Source',
+    color: '#E67E22',
+    avatar: 'IC',
+    isSource: true,
+    feeds: [
+      'https://www.investing.com/rss/news.rss',
+      'https://www.investing.com/rss/stock.rss',
+      'https://www.investing.com/rss/forex.rss',
+      'https://www.investing.com/rss/commodities.rss'
+    ]
+  },
+  {
+    id: 'source_mario_nawfal',
+    handle: '@MarioNawfal',
+    name: 'Mario Nawfal',
+    bio: 'Source feed slot for Mario Nawfal updates. Set MARIO_NAWFAL_RSS_URL for an X/RSS bridge.',
+    field: 'Breaking News Source',
+    color: '#FF6B6B',
+    avatar: 'MN',
+    isSource: true,
+    feeds: [
+      process.env.MARIO_NAWFAL_RSS_URL,
+      'https://media.rss.com/marionawfal/feed.xml'
+    ].filter(Boolean)
+  },
+  {
+    id: 'source_nolimitgains',
+    handle: '@NoLimitGains',
+    name: 'NoLimitGains',
+    bio: 'Source feed slot for NoLimitGains. Set NOLIMITGAINS_RSS_URL for an X/RSS bridge.',
+    field: 'Market Commentary Source',
+    color: '#00CEC9',
+    avatar: 'NL',
+    isSource: true,
+    feeds: [process.env.NOLIMITGAINS_RSS_URL].filter(Boolean)
+  }
+];
+
+function defaultPersonaCatalog() {
+  return { personas, newsPersonas, sourceNewsAccounts };
+}
+
+function ensurePersonasTextFile() {
+  if (!fs.existsSync(PERSONAS_TEXT_FILE)) {
+    fs.writeFileSync(PERSONAS_TEXT_FILE, JSON.stringify({}, null, 2));
+  }
+}
+
+function loadDefaultPersonaCatalog() {
+  try {
+    return JSON.parse(fs.readFileSync(DEFAULT_PERSONA_CATALOG_FILE, 'utf-8'));
+  } catch (err) {
+    console.log(`Could not read data/default_personas.json, falling back to built-in personas: ${err.message}`);
+    return defaultPersonaCatalog();
+  }
+}
+
+function mergePersonaList(defaultList, fileList) {
+  if (!Array.isArray(fileList)) return defaultList;
+  const byId = new Map(defaultList.map(persona => [persona.id, persona]));
+  for (const persona of fileList) {
+    if (!persona || !persona.id) continue;
+    byId.set(persona.id, { ...(byId.get(persona.id) || {}), ...persona });
+  }
+  return [...byId.values()];
+}
+
+function loadPersonaCatalog() {
+  ensurePersonasTextFile();
+  const defaultCatalog = loadDefaultPersonaCatalog();
+  try {
+    const parsed = JSON.parse(fs.readFileSync(PERSONAS_TEXT_FILE, 'utf-8'));
+    return {
+      personas: mergePersonaList(defaultCatalog.personas, parsed.personas),
+      newsPersonas: mergePersonaList(defaultCatalog.newsPersonas, parsed.newsPersonas),
+      sourceNewsAccounts: mergePersonaList(defaultCatalog.sourceNewsAccounts, parsed.sourceNewsAccounts)
+    };
+  } catch (err) {
+    console.log(`Could not read data/personas.txt, using default persona catalog: ${err.message}`);
+    return defaultCatalog;
+  }
+}
+
+let personaCatalog = loadPersonaCatalog();
+
 // Combine all personas
 function getAllPersonas() {
   const custom = loadCustomPersonas();
-  return [...personas, ...newsPersonas, ...custom];
+  return [
+    ...applyPersonaSettings(personaCatalog.personas, 'built-in'),
+    ...applyPersonaSettings(personaCatalog.newsPersonas, 'news'),
+    ...applyPersonaSettings(personaCatalog.sourceNewsAccounts, 'source'),
+    ...custom.map(p => ({ ...p, sourceType: 'custom' }))
+  ];
 }
 
 function loadCustomPersonas() {
@@ -260,6 +471,38 @@ function loadCustomPersonas() {
 
 function saveCustomPersonas(list) {
   fs.writeFileSync(CUSTOM_PERSONAS_FILE, JSON.stringify(list, null, 2));
+}
+
+function loadPersonaOverrides() {
+  try {
+    return JSON.parse(fs.readFileSync(PERSONA_OVERRIDES_FILE, 'utf-8'));
+  } catch { return {}; }
+}
+
+function savePersonaOverrides(overrides) {
+  fs.writeFileSync(PERSONA_OVERRIDES_FILE, JSON.stringify(overrides, null, 2));
+}
+
+function loadHiddenPersonas() {
+  try {
+    return JSON.parse(fs.readFileSync(HIDDEN_PERSONAS_FILE, 'utf-8'));
+  } catch { return []; }
+}
+
+function saveHiddenPersonas(hidden) {
+  fs.writeFileSync(HIDDEN_PERSONAS_FILE, JSON.stringify(hidden, null, 2));
+}
+
+function applyPersonaSettings(list, sourceType) {
+  const overrides = loadPersonaOverrides();
+  const hidden = new Set(loadHiddenPersonas());
+  return list
+    .filter(p => !hidden.has(p.id))
+    .map(p => ({
+      ...p,
+      ...(overrides[p.id] || {}),
+      sourceType
+    }));
 }
 
 const userProfile = {
@@ -304,114 +547,248 @@ async function fetchRandomHeadline(feedUrls) {
   return null;
 }
 
-// --- OpenRouter API ---
+// --- Ollama API ---
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
-let currentModel = 'openrouter/elephant-alpha';
+let currentModel = process.env.OLLAMA_MODEL || DEFAULT_MODEL;
+let autoGenerationTimer = null;
+let autoGenerationRunning = false;
 
-async function generateTweet(persona, retries = 2) {
-  const apiKey = process.env.OPENROUTER_API_KEY;
-  if (!apiKey || apiKey === 'your_openrouter_api_key_here') {
-    throw new Error('OpenRouter API key not configured');
+function cleanTweetText(text) {
+  let tweetText = (text || '').trim().replace(/^["']|["']$/g, '').trim();
+  tweetText = tweetText.replace(/^Tweet:\s*/i, '').trim();
+  if (tweetText.length > 280) tweetText = tweetText.substring(0, 277) + '...';
+  return tweetText;
+}
+
+async function callOllama(messages, options = {}) {
+  const response = await fetch(`${OLLAMA_HOST}/api/chat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: currentModel,
+      messages,
+      stream: false,
+      options: {
+        temperature: options.temperature ?? 0.8,
+        num_predict: options.num_predict ?? 120
+      }
+    })
+  });
+
+  if (!response.ok) {
+    const err = await response.text();
+    throw new Error(`Ollama error: ${response.status} - ${err}`);
   }
 
-  let userMessage;
-  let sourceLink = null;
+  const data = await response.json();
+  return cleanTweetText(data.message?.content || data.response || '');
+}
 
-  // Check if this is a news persona (has feeds)
-  if (persona.feeds) {
-    const headline = await fetchRandomHeadline(persona.feeds);
-    if (headline) {
-      userMessage = `Here is a real news headline and summary. Rewrite it as a tweet in your voice:\n\nHeadline: ${headline.title}\n${headline.summary ? 'Summary: ' + headline.summary : ''}`;
-      sourceLink = headline.link;
-    } else {
-      // Fallback if RSS fails
-      userMessage = `Share a breaking or recent development in ${persona.field} that people should know about.`;
+async function generateOwnIdeaTweet(persona) {
+  const prompts = [
+    `Share a concise original market or investing idea about ${persona.field}.`,
+    `What's something most people misunderstand about ${persona.field}?`,
+    `Share a useful mental model related to ${persona.field}.`,
+    `Give one timely observation about markets through your lens: ${persona.field}.`
+  ];
+  const userMessage = prompts[Math.floor(Math.random() * prompts.length)];
+  const text = await callOllama([
+    { role: 'system', content: persona.systemPrompt },
+    { role: 'user', content: `${userMessage} Keep it under 280 characters. No preamble.` }
+  ]);
+  return { text };
+}
+
+async function generateReactionTweet(persona, targetTweet) {
+  const text = await callOllama([
+    { role: 'system', content: persona.systemPrompt },
+    {
+      role: 'user',
+      content: `React to this post as a short social-media reply. Add your own market/investing insight. Do not repeat the post verbatim.\n\nAuthor: ${targetTweet.name} ${targetTweet.handle}\nPost: ${targetTweet.content}\n${targetTweet.link ? `Link: ${targetTweet.link}` : ''}\n\nKeep it under 280 characters.`
     }
+  ]);
+  return { text, sourceTweetId: targetTweet.id };
+}
+
+function createSourceTweet(source, headline) {
+  const summary = headline.summary ? `\n\n${headline.summary}` : '';
+  return {
+    id: uuidv4(),
+    personaId: source.id,
+    handle: source.handle,
+    name: source.name,
+    avatar: source.avatar,
+    color: source.color,
+    content: cleanTweetText(`${headline.title}${summary}`),
+    link: headline.link || null,
+    likes: Math.floor(Math.random() * 500),
+    liked: false,
+    bookmarked: false,
+    createdAt: new Date().toISOString(),
+    isUser: false,
+    isSource: true
+  };
+}
+
+async function fetchRandomSourceTweet(existingTweets) {
+  personaCatalog = loadPersonaCatalog();
+  const sources = personaCatalog.sourceNewsAccounts.filter(source => source.feeds && source.feeds.length > 0);
+  for (const source of sources.sort(() => Math.random() - 0.5)) {
+    const headline = await fetchRandomHeadline(source.feeds);
+    if (!headline) continue;
+    const alreadyUsed = headline.link && existingTweets.some(t => t.link === headline.link);
+    if (!alreadyUsed) return createSourceTweet(source, headline);
+  }
+  return null;
+}
+
+function getRelatedPersonas(sourceTweet, candidates, limit) {
+  const text = `${sourceTweet.content || ''} ${sourceTweet.name || ''} ${sourceTweet.handle || ''}`.toLowerCase();
+  const scored = candidates.map(persona => {
+    const field = (persona.field || '').toLowerCase();
+    const prompt = (persona.systemPrompt || '').toLowerCase();
+    const haystack = `${field} ${prompt}`;
+    let score = 0;
+    for (const token of text.split(/[^a-z0-9]+/).filter(t => t.length > 3)) {
+      if (haystack.includes(token)) score += 1;
+    }
+    const marketTerms = ['market', 'stock', 'invest', 'inflation', 'rate', 'fed', 'earnings', 'oil', 'crypto', 'finance', 'economy', 'trade'];
+    if (marketTerms.some(term => text.includes(term)) && /market|invest|finance|macro|trading|economic|crypto|business|value/.test(field)) {
+      score += 5;
+    }
+    return { persona, score };
+  });
+
+  const related = scored
+    .filter(item => item.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .map(item => item.persona);
+
+  const fallback = candidates.filter(persona => !related.some(r => r.id === persona.id));
+  return [...related, ...fallback].slice(0, Math.max(1, limit));
+}
+
+function createPersonaTweet(persona, result, index) {
+  return {
+    id: uuidv4(),
+    personaId: persona.id,
+    handle: persona.handle,
+    name: persona.name,
+    avatar: persona.avatar,
+    color: persona.color,
+    content: result.text,
+    link: null,
+    sourceTweetId: result.sourceTweetId || null,
+    replyToId: result.sourceTweetId || null,
+    likes: Math.floor(Math.random() * 200),
+    liked: false,
+    bookmarked: false,
+    createdAt: new Date(Date.now() - ((index + 1) * 1000)).toISOString(),
+    isUser: false
+  };
+}
+
+async function generateTweetBatch(options = {}) {
+  const settings = loadSettings();
+  const tweets = loadTweets();
+  const generated = [];
+  const errors = [];
+  const count = Number(options.count) || settings.generateCount;
+  const relatedOnly = !!options.relatedOnly;
+
+  personaCatalog = loadPersonaCatalog();
+  const baseReactionPersonas = [...personaCatalog.personas, ...personaCatalog.newsPersonas, ...loadCustomPersonas()]
+    .filter(p => !p.isSource);
+
+  let sourceTweet = null;
+  try {
+    sourceTweet = await fetchRandomSourceTweet(tweets);
+    if (sourceTweet) {
+      tweets.push(sourceTweet);
+      generated.push(sourceTweet);
+    }
+  } catch (err) {
+    console.error('Source news fetch failed:', err.message);
+    errors.push(`source: ${err.message}`);
+  }
+
+  let reactionPersonas;
+  if (sourceTweet && relatedOnly) {
+    reactionPersonas = getRelatedPersonas(sourceTweet, baseReactionPersonas, settings.relatedPersonaLimit);
   } else {
-    const topicPrompts = [
-      `Share an interesting and lesser-known fact about ${persona.field}.`,
-      `Share a thought-provoking observation about ${persona.field}.`,
-      `What's something most people get wrong about ${persona.field}?`,
-      `Share a fascinating recent development in ${persona.field}.`,
-      `What's the most underrated aspect of ${persona.field}?`,
-      `Share a connection between ${persona.field} and everyday life.`,
-      `What question in ${persona.field} keeps you up at night?`,
-      `Share something beautiful about ${persona.field}.`,
-    ];
-    
-    // Modifiers ensure the model does not repeat the exact same default facts
-    const modifiers = [
-      "Focus on an extremely niche or obscure detail.",
-      "Frame this as a lightly controversial or unpopular opinion.",
-      "Use an unusual but perfectly accurate analogy to explain it.",
-      "Connect this conceptually to an entirely unrelated field.",
-      "Focus on the human, emotional, or philosophical impact.",
-      "Discuss a minor, unsolved mystery or ongoing debate.",
-      "Dive into a bizarre historical footnote related to this.",
-      "Be highly specific and avoid generic responses at all costs."
-    ];
-
-    const selectedTopic = topicPrompts[Math.floor(Math.random() * topicPrompts.length)];
-    const selectedModifier = modifiers[Math.floor(Math.random() * modifiers.length)];
-    userMessage = `${selectedTopic} ${selectedModifier}`;
+    const targetCount = Math.max(1, count, baseReactionPersonas.length);
+    reactionPersonas = [];
+    while (reactionPersonas.length < targetCount && baseReactionPersonas.length > 0) {
+      reactionPersonas.push(...[...baseReactionPersonas].sort(() => Math.random() - 0.5));
+    }
+    reactionPersonas.length = targetCount;
   }
 
-  for (let attempt = 0; attempt <= retries; attempt++) {
+  for (let i = 0; i < reactionPersonas.length; i++) {
+    const persona = reactionPersonas[i];
     try {
-      const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${apiKey}`,
-          'Content-Type': 'application/json',
-          'HTTP-Referer': 'http://localhost:3000',
-          'X-Title': 'AI Social Network'
-        },
-        body: JSON.stringify({
-          model: currentModel,
-          messages: [
-            { role: 'system', content: persona.systemPrompt },
-            { role: 'user', content: userMessage }
-          ],
-          max_tokens: 120,
-          temperature: 0.9
-        })
-      });
+      const replyPool = generated.filter(t => !t.isUser);
+      const targetTweet = replyPool.length > 0
+        ? replyPool[Math.floor(Math.random() * replyPool.length)]
+        : null;
+      const result = targetTweet
+        ? await generateReactionTweet(persona, targetTweet)
+        : await generateOwnIdeaTweet(persona);
 
-      if (response.status === 429) {
-        console.log(`Rate limited for ${persona.handle}, waiting before retry ${attempt + 1}...`);
-        await sleep(4000 * (attempt + 1));
-        continue;
+      if (result && result.text) {
+        const tweet = createPersonaTweet(persona, result, i);
+        tweets.push(tweet);
+        generated.push(tweet);
       }
-
-      if (!response.ok) {
-        const err = await response.text();
-        throw new Error(`OpenRouter API error: ${response.status} - ${err}`);
-      }
-
-      const data = await response.json();
-      let tweetText = data.choices?.[0]?.message?.content?.trim() || '';
-
-      // Clean up: remove wrapping quotes if any
-      tweetText = tweetText.replace(/^["']|["']$/g, '').trim();
-
-      // Enforce 280 char limit
-      if (tweetText.length > 280) {
-        tweetText = tweetText.substring(0, 277) + '...';
-      }
-
-      return { text: tweetText, link: sourceLink };
     } catch (err) {
-      if (attempt === retries) throw err;
-      await sleep(3000);
+      console.error(`Error generating tweet for ${persona.handle}:`, err.message);
+      errors.push(`${persona.handle}: ${err.message}`);
     }
   }
-  throw new Error('Max retries exceeded');
+
+  saveTweets(tweets);
+  return { generated, errors, model: currentModel };
+}
+
+function scheduleAutoGeneration() {
+  if (autoGenerationTimer) clearInterval(autoGenerationTimer);
+  const settings = loadSettings();
+  if (!settings.autoGenerateEnabled) return;
+
+  const intervalMs = settings.autoIntervalMinutes * 60 * 1000;
+  autoGenerationTimer = setInterval(() => {
+    runAutoGeneration().catch(err => console.error('Auto generation failed:', err.message));
+  }, intervalMs);
+}
+
+async function runAutoGeneration() {
+  const settings = loadSettings();
+  if (!settings.autoGenerateEnabled || autoGenerationRunning) return;
+  autoGenerationRunning = true;
+
+  try {
+    const { generated, errors } = await generateTweetBatch({ relatedOnly: true, count: settings.relatedPersonaLimit });
+    if (errors.length) console.log('Auto generation warnings:', errors.slice(0, 3));
+    const tweets = loadTweets();
+    const now = Date.now();
+    generated.forEach((tweet, index) => {
+      const existing = tweets.find(t => t.id === tweet.id);
+      if (existing) {
+        existing.createdAt = new Date(now + index * settings.autoSpacingSeconds * 1000).toISOString();
+      }
+    });
+    saveTweets(tweets);
+    console.log(`Auto generated ${generated.length} tweet(s)`);
+  } finally {
+    autoGenerationRunning = false;
+  }
 }
 
 // --- API Routes ---
 
 // Get all personas
 app.get('/api/personas', (req, res) => {
+  personaCatalog = loadPersonaCatalog();
   res.json(getAllPersonas().map(p => ({
     id: p.id,
     handle: p.handle,
@@ -420,8 +797,12 @@ app.get('/api/personas', (req, res) => {
     field: p.field,
     color: p.color,
     avatar: p.avatar,
+    systemPrompt: p.systemPrompt || '',
+    feeds: p.feeds ? p.feeds.join(', ') : '',
     isNews: !!p.feeds,
-    isCustom: !!p.isCustom
+    isSource: !!p.isSource,
+    isCustom: !!p.isCustom,
+    sourceType: p.sourceType || (p.isCustom ? 'custom' : 'built-in')
   })));
 });
 
@@ -456,14 +837,76 @@ app.post('/api/personas', (req, res) => {
   res.json(persona);
 });
 
-// Delete a custom persona
+// Update any persona. Custom personas are updated directly; built-ins are saved as local overrides.
+app.put('/api/personas/:id', (req, res) => {
+  const { name, handle, bio, field, color, avatar, systemPrompt, feeds } = req.body;
+  const custom = loadCustomPersonas();
+  const index = custom.findIndex(p => p.id === req.params.id);
+  const existing = index >= 0
+    ? custom[index]
+    : getAllPersonas().find(p => p.id === req.params.id);
+
+  if (!existing) return res.status(404).json({ error: 'Persona not found' });
+  if (!name || !handle || !field) {
+    return res.status(400).json({ error: 'name, handle, and field are required' });
+  }
+
+  const updated = {
+    ...existing,
+    handle: handle.startsWith('@') ? handle : '@' + handle,
+    name: name.trim(),
+    bio: (bio || '').trim(),
+    field: field.trim(),
+    color: color || '#8b5cf6',
+    avatar: avatar || 'AI',
+    systemPrompt: (systemPrompt || existing.systemPrompt || '').trim()
+  };
+
+  if (feeds && feeds.trim()) {
+    updated.feeds = feeds.split(',').map(f => f.trim()).filter(Boolean);
+  } else {
+    delete updated.feeds;
+  }
+
+  if (index >= 0) {
+    updated.isCustom = true;
+    custom[index] = updated;
+    saveCustomPersonas(custom);
+  } else {
+    const overrides = loadPersonaOverrides();
+    overrides[req.params.id] = {
+      handle: updated.handle,
+      name: updated.name,
+      bio: updated.bio,
+      field: updated.field,
+      color: updated.color,
+      avatar: updated.avatar,
+      systemPrompt: updated.systemPrompt,
+      feeds: updated.feeds
+    };
+    savePersonaOverrides(overrides);
+  }
+
+  console.log(`Persona updated: ${updated.handle}`);
+  res.json(updated);
+});
+
+// Delete/hide any persona. Custom personas are removed; built-ins are hidden locally.
 app.delete('/api/personas/:id', (req, res) => {
   let custom = loadCustomPersonas();
   const found = custom.find(p => p.id === req.params.id);
-  if (!found) return res.status(404).json({ error: 'Custom persona not found' });
-  custom = custom.filter(p => p.id !== req.params.id);
-  saveCustomPersonas(custom);
-  console.log(`Persona deleted: ${found.handle}`);
+  if (found) {
+    custom = custom.filter(p => p.id !== req.params.id);
+    saveCustomPersonas(custom);
+  } else {
+    const existing = getAllPersonas().find(p => p.id === req.params.id);
+    if (!existing) return res.status(404).json({ error: 'Persona not found' });
+    const hidden = new Set(loadHiddenPersonas());
+    hidden.add(req.params.id);
+    saveHiddenPersonas([...hidden]);
+  }
+
+  console.log(`Persona deleted/hidden: ${req.params.id}`);
   res.json({ success: true });
 });
 
@@ -536,63 +979,55 @@ app.post('/api/bookmark/:id', (req, res) => {
 
 // Generate AI tweets
 app.post('/api/generate', async (req, res) => {
-  const { count = 3 } = req.body;
-  const tweets = loadTweets();
-  const generated = [];
-
-  const allPersonas = getAllPersonas();
-  // Pick random personas (mix of regular and news)
-  const shuffled = [...allPersonas].sort(() => Math.random() - 0.5);
-  const selectedPersonas = shuffled.slice(0, Math.min(count, allPersonas.length));
-
-  for (let i = 0; i < selectedPersonas.length; i++) {
-    const persona = selectedPersonas[i];
-    try {
-      const result = await generateTweet(persona);
-      if (result && result.text) {
-        const tweet = {
-          id: uuidv4(),
-          personaId: persona.id,
-          handle: persona.handle,
-          name: persona.name,
-          avatar: persona.avatar,
-          color: persona.color,
-          content: result.text,
-          link: result.link || null,
-          likes: Math.floor(Math.random() * 200),
-          liked: false,
-          bookmarked: false,
-          createdAt: new Date(Date.now() - Math.floor(Math.random() * 3600000)).toISOString(),
-          isUser: false
-        };
-        tweets.push(tweet);
-        generated.push(tweet);
-      }
-    } catch (err) {
-      console.error(`Error generating tweet for ${persona.handle}:`, err.message);
-    }
+  const { count } = req.body;
+  const { generated, errors, model } = await generateTweetBatch({ count });
+  if (generated.length === 0 && errors.length > 0) {
+    return res.status(502).json({
+      error: 'No tweets generated',
+      message: 'Ollama could not generate tweets. Make sure Ollama is running and the model is pulled.',
+      model,
+      details: errors.slice(0, 3)
+    });
   }
 
-  saveTweets(tweets);
   res.json(generated);
 });
 
-// Update API key
+// Local config placeholder kept for older frontend calls
 app.post('/api/config', (req, res) => {
-  const { apiKey } = req.body;
-  if (!apiKey) return res.status(400).json({ error: 'API key required' });
-
-  // Update .env file
-  const envPath = path.join(__dirname, '.env');
-  fs.writeFileSync(envPath, `OPENROUTER_API_KEY=${apiKey}\n`);
-  process.env.OPENROUTER_API_KEY = apiKey;
   res.json({ success: true });
 });
 
-// Check if API key is configured
+// Ollama mode does not require an API key
 app.get('/api/config/status', (req, res) => {
-  const key = process.env.OPENROUTER_API_KEY;
-  res.json({ configured: !!key && key !== 'your_openrouter_api_key_here' });
+  res.json({ configured: true, provider: 'ollama', model: currentModel, host: OLLAMA_HOST });
+});
+
+app.get('/api/settings', (req, res) => {
+  res.json(loadSettings());
+});
+
+app.post('/api/settings', (req, res) => {
+  const current = loadSettings();
+  const next = {
+    generateCount: Math.max(1, Math.min(100, Number(req.body.generateCount) || current.generateCount)),
+    visibleBatchSize: Math.max(1, Math.min(25, Number(req.body.visibleBatchSize) || current.visibleBatchSize)),
+    autoGenerateEnabled: req.body.autoGenerateEnabled !== false,
+    autoIntervalMinutes: Math.max(1, Math.min(120, Number(req.body.autoIntervalMinutes) || current.autoIntervalMinutes)),
+    autoSpacingSeconds: Math.max(5, Math.min(600, Number(req.body.autoSpacingSeconds) || current.autoSpacingSeconds)),
+    relatedPersonaLimit: Math.max(1, Math.min(20, Number(req.body.relatedPersonaLimit) || current.relatedPersonaLimit))
+  };
+  saveSettings(next);
+  scheduleAutoGeneration();
+  res.json(next);
+});
+
+app.post('/api/reset', (req, res) => {
+  saveTweets([]);
+  saveCustomPersonas([]);
+  savePersonaOverrides({});
+  saveHiddenPersonas([]);
+  res.json({ success: true });
 });
 
 // Get/Set model
@@ -600,11 +1035,39 @@ app.get('/api/model', (req, res) => {
   res.json({ model: currentModel });
 });
 
+app.get('/api/models', async (req, res) => {
+  try {
+    const response = await fetch(`${OLLAMA_HOST}/api/tags`);
+    if (!response.ok) {
+      const err = await response.text();
+      throw new Error(err || `Ollama returned ${response.status}`);
+    }
+
+    const data = await response.json();
+    const models = (data.models || [])
+      .map(model => model.name)
+      .filter(Boolean)
+      .sort();
+
+    if (!models.includes(currentModel)) models.unshift(currentModel);
+    res.json({ models, currentModel, host: OLLAMA_HOST });
+  } catch (err) {
+    res.status(503).json({
+      error: 'Could not load Ollama models',
+      message: err.message,
+      models: [currentModel || DEFAULT_MODEL],
+      currentModel: currentModel || DEFAULT_MODEL,
+      host: OLLAMA_HOST
+    });
+  }
+});
+
 app.post('/api/model', (req, res) => {
   const { model } = req.body;
   if (!model || !model.trim()) return res.status(400).json({ error: 'Model name required' });
   currentModel = model.trim();
-  console.log(`Model changed to: ${currentModel}`);
+  saveEnv({ OLLAMA_MODEL: currentModel });
+  console.log(`Ollama model changed to: ${currentModel}`);
   res.json({ model: currentModel });
 });
 
@@ -615,6 +1078,8 @@ app.delete('/api/tweet/:id', (req, res) => {
   saveTweets(tweets);
   res.json({ success: true });
 });
+
+scheduleAutoGeneration();
 
 app.listen(PORT, () => {
   console.log(`\n  🐦 AI Social Network running at http://localhost:${PORT}\n`);
